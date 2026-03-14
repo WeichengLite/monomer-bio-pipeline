@@ -125,12 +125,21 @@ class WellClassifier:
                 "notes": f"Classification error: {str(e)}",
             }
 
-    def classify_directory(self, image_dir: str) -> Dict[str, Dict]:
+    def parse_well_column(self, well_pos: str) -> int:
+        """Extract column number from well position (e.g., 'A1' -> 1)."""
+        try:
+            return int(well_pos[1:])
+        except (ValueError, IndexError):
+            return -1
+
+    def classify_directory(self, image_dir: str, columns: List[int] = None) -> Dict[str, Dict]:
         """
         Classify all images in a directory.
 
         Args:
             image_dir: Directory containing well images (e.g., A1.tiff, A2.tiff, ...)
+            columns: Optional list of column numbers to classify (e.g., [1, 2, 3])
+                     If None, classify all wells
 
         Returns:
             Dict mapping well position to classification result
@@ -152,6 +161,14 @@ class WellClassifier:
 
         print(f"Found {len(image_files)} image(s) in {image_dir}")
 
+        # Filter by columns if specified
+        if columns:
+            image_files = [
+                f for f in image_files
+                if self.parse_well_column(f.stem.upper()) in columns
+            ]
+            print(f"  (filtered to {len(image_files)} in columns {columns})")
+
         for img_file in image_files:
             well_name = img_file.stem.upper()  # e.g., "A1" from "a1.tiff"
             result = self.classify_image(str(img_file))
@@ -170,6 +187,36 @@ def generate_well_positions() -> List[str]:
     return positions
 
 
+def compute_density_by_column(results: Dict[str, Dict]) -> Dict[str, float]:
+    """
+    Compute average blob density per column.
+
+    Args:
+        results: Classification results (well_pos -> {blob_count, ...})
+
+    Returns:
+        Dict mapping column number (as string) -> average blobs/well
+    """
+    columns = {}
+    for well_pos, result in results.items():
+        try:
+            col = int(well_pos[1:])
+            blob_count = result.get("blob_count", 0)
+            if col not in columns:
+                columns[col] = []
+            columns[col].append(blob_count)
+        except (ValueError, IndexError):
+            continue
+
+    # Compute averages
+    density_by_column = {}
+    for col in sorted(columns.keys()):
+        avg_density = sum(columns[col]) / len(columns[col]) if columns[col] else 0.0
+        density_by_column[str(col)] = round(avg_density, 2)
+
+    return density_by_column
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Classify well images as empty/single/multiple/uncertain"
@@ -185,6 +232,12 @@ def main():
         type=str,
         default=None,
         help="Monomer Cloud plate ID (future: fetch images via MCP)",
+    )
+    parser.add_argument(
+        "--columns",
+        type=str,
+        default=None,
+        help="Comma-separated list of columns to classify (e.g., '1,2,3')",
     )
     parser.add_argument(
         "--output",
@@ -218,6 +271,15 @@ def main():
         print("✗ Either --image_dir or --plate_id must be provided")
         sys.exit(1)
 
+    # Parse columns filter if provided
+    columns_filter = None
+    if args.columns:
+        try:
+            columns_filter = [int(c.strip()) for c in args.columns.split(",")]
+        except ValueError:
+            print(f"✗ Invalid columns format: {args.columns} (expected comma-separated integers)")
+            sys.exit(1)
+
     # Create output directory
     output_dir = Path(args.output).parent
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -232,17 +294,26 @@ def main():
     # Classify
     if args.image_dir:
         print(f"\n--- Classifying images from {args.image_dir} ---")
-        results = classifier.classify_directory(args.image_dir)
+        results = classifier.classify_directory(args.image_dir, columns=columns_filter)
     else:
         print(f"\n--- Classifying plate {args.plate_id} (via Monomer Cloud) ---")
         print("  [Future: fetch images via MCP]")
         # TODO: Implement MCP-based image fetching
         results = {}
 
+    # Compute density by column
+    density_by_column = compute_density_by_column(results)
+
+    # Build output with density summary
+    output_data = {
+        "classifications": results,
+        "density_by_column": density_by_column,
+    }
+
     # Save results
     output_path = Path(args.output)
     with open(output_path, "w") as f:
-        json.dump(results, f, indent=2)
+        json.dump(output_data, f, indent=2)
 
     print(f"\n✓ Results saved to {output_path}")
 
@@ -257,6 +328,11 @@ def main():
         count = label_counts.get(label, 0)
         pct = 100.0 * count / len(results) if results else 0.0
         print(f"  {label}: {count} wells ({pct:.1f}%)")
+
+    if density_by_column:
+        print("\n--- Density by Column ---")
+        for col in sorted(density_by_column.keys(), key=lambda x: int(x)):
+            print(f"  Column {col}: {density_by_column[col]} blobs/well")
 
     uncertain_wells = [k for k, v in results.items() if v["label"] == "uncertain"]
     if uncertain_wells:
