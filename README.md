@@ -130,6 +130,80 @@ On error or Ctrl+C, the script discards tips and homes the robot before exiting.
 
 ---
 
+# Part 1b: AI-Assisted Pipeline Implementation
+
+We have built out a full 3-stage pipeline for single-cell cloning. Each stage is independent and can be run separately or integrated end-to-end.
+
+## Pipeline Files
+
+| File | Purpose |
+|---|---|
+| `protocol.py` | **Stage 1: Dilution & Plating** — PyLabRobot protocol for OT-2. Performs serial dilution and seeds a 96-well plate. |
+| `classify_wells.py` | **Stage 2: Classification** — OpenCV-based image classifier. Detects beads per well (empty/single/multiple/uncertain). |
+| `upload_results.py` | **Stage 3: MCP Integration** — Uploads classification results to Monomer Culture Monitor. Updates culture statuses and flags wells for review. |
+
+## Running the Pipeline
+
+### Stage 1: Dilution & Plating
+
+With the OT-2 on the network and labware in the expected slots:
+
+```bash
+export OT2_HOST=192.168.1.1  # or "simulate" for offline mode
+python protocol.py
+```
+
+Output: A 96-well plate with beads seeded at ~0.5 beads/well (target for single-cell distribution).
+
+### Stage 2: Image Classification
+
+After imaging the plate with the Cephla Squid microscope, classify wells:
+
+```bash
+python classify_wells.py \
+  --image_dir ./well_images \
+  --output ./results/classifications.json \
+  --blob_min_area 50 \
+  --blob_max_area 5000 \
+  --confidence_threshold 0.80
+```
+
+Output: `results/classifications.json` with per-well labels (empty/single/multiple/uncertain) and confidence scores.
+
+**Example output:**
+```json
+{
+  "A1": {
+    "label": "single",
+    "blob_count": 1,
+    "confidence": 0.90,
+    "notes": "Detected 1 blob(s) with otsu threshold"
+  },
+  "A2": {
+    "label": "uncertain",
+    "blob_count": 2,
+    "confidence": 0.62,
+    "notes": "Detected 2 blob(s) with otsu threshold"
+  }
+}
+```
+
+### Stage 3: Upload to Culture Monitor
+
+Upload results to Monomer Cloud MCP:
+
+```bash
+python upload_results.py \
+  --plate_id PLATE_001 \
+  --results ./results/classifications.json \
+  --confidence_threshold 0.80 \
+  --dry_run
+```
+
+This updates each well's culture status in Culture Monitor and adds comments to wells flagged for review.
+
+---
+
 # Part 2: Hackathon Challenge
 
 Design, build, and pitch a product for single-cell isolation. Your workflow must:
